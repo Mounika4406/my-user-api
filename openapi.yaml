@@ -1,0 +1,345 @@
+openapi: 3.0.3
+info:
+  title: Resilient User Profile Management API
+  description: >
+    A robust and fault-tolerant backend API for managing user profiles, featuring a layered architecture,
+    Repository and Unit of Work patterns, and resilience mechanisms (Retry + Circuit Breaker) for external
+    data enrichment integration.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080/api
+    description: Local development server (Docker)
+paths:
+  /users:
+    post:
+      summary: Create a new user profile
+      description: Creates a new user with name and email, ensuring email uniqueness.
+      tags:
+        - Users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - email
+              properties:
+                name:
+                  type: string
+                  description: The user's full name.
+                  example: Jane Doe
+                email:
+                  type: string
+                  format: email
+                  description: The user's unique email address.
+                  example: jane.doe@example.com
+      responses:
+        '201':
+          description: User created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          description: Invalid input data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: User with this email already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    get:
+      summary: Retrieve all user profiles
+      description: Returns a list of all user profiles in the database, ordered by registration date descending.
+      tags:
+        - Users
+      responses:
+        '200':
+          description: A list of user profiles.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserResponse'
+        '500':
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/{id}:
+    get:
+      summary: Retrieve a single user profile
+      description: Finds a user profile by their unique ID.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique ID of the user.
+          schema:
+            type: string
+            example: user-1
+      responses:
+        '200':
+          description: User profile found and returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          description: Invalid ID format.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    put:
+      summary: Update an existing user profile
+      description: Modifies name and/or email for the specified user, enforcing email uniqueness constraints.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique ID of the user.
+          schema:
+            type: string
+            example: user-1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name:
+                  type: string
+                  description: The user's updated name.
+                  example: Jane Smith
+                email:
+                  type: string
+                  format: email
+                  description: The user's updated email.
+                  example: jane.smith@example.com
+      responses:
+        '200':
+          description: User updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          description: Invalid input data or empty update fields.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Email update conflicts with an existing user email.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      summary: Delete a user profile
+      description: Permanently removes a user profile from the database by ID.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique ID of the user.
+          schema:
+            type: string
+            example: user-1
+      responses:
+        '204':
+          description: User profile deleted successfully. No body returned.
+        '400':
+          description: Invalid ID format.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/{id}/enriched:
+    get:
+      summary: Get user profile with enriched external data
+      description: >
+        Fetches basic user profile and attempts to query the external enrichment service for recent activity
+        and loyalty score. Uses a Retry + Circuit Breaker mechanism. If the service fails or circuit is open,
+        returns the basic profile with enrichedDataStatus set to unavailable.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique ID of the user.
+          schema:
+            type: string
+            example: user-1
+      responses:
+        '200':
+          description: >
+            User profile retrieved. Could be fully enriched or degraded fallback if external service fails.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/EnrichedUserSuccessResponse'
+                  - $ref: '#/components/schemas/EnrichedUserFallbackResponse'
+        '400':
+          description: Invalid ID format.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    UserResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Unique identifier of the user (UUID or seeded ID).
+          example: user-1
+        name:
+          type: string
+          description: The user's full name.
+          example: Alice Wonderland
+        email:
+          type: string
+          format: email
+          description: The user's email address.
+          example: alice@example.com
+        registrationDate:
+          type: string
+          format: date-time
+          description: Timestamp of when the user was registered.
+          example: '2026-06-26T10:00:00.000Z'
+
+    EnrichedUserSuccessResponse:
+      allOf:
+        - $ref: '#/components/schemas/UserResponse'
+        - type: object
+          properties:
+            recentActivity:
+              type: array
+              description: List of recent user actions from the external service.
+              items:
+                type: string
+              example: ["login", "view_profile", "update_settings"]
+            loyaltyScore:
+              type: integer
+              description: User loyalty points from the external service.
+              example: 120
+
+    EnrichedUserFallbackResponse:
+      allOf:
+        - $ref: '#/components/schemas/UserResponse'
+        - type: object
+          required:
+            - enrichedDataStatus
+            - message
+          properties:
+            enrichedDataStatus:
+              type: string
+              enum: [unavailable]
+              example: unavailable
+            message:
+              type: string
+              description: Informative status explaining the missing enrichment data.
+              example: External enrichment service is currently unavailable.
+
+    ErrorResponse:
+      type: object
+      required:
+        - errorCode
+        - message
+        - details
+      properties:
+        errorCode:
+          type: string
+          description: A unique code identifying the type of error.
+          example: INVALID_INPUT
+        message:
+          type: string
+          description: A human-readable message describing the error.
+          example: 'Validation failed: invalid input data.'
+        details:
+          type: array
+          description: Optional list containing specific validation or error messages.
+          items:
+            type: string
+          example: ["Email must be a valid email address."]
